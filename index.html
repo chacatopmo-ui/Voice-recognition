@@ -1,11 +1,14 @@
+
 <!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Thu âm cuộc trò chuyện</title>
+
   <style>
     * { box-sizing: border-box; }
+
     body {
       margin: 0;
       padding: 22px;
@@ -13,6 +16,7 @@
       color: #263238;
       background: #f5f8f6;
     }
+
     .panel {
       max-width: 650px;
       margin: 0 auto;
@@ -21,13 +25,19 @@
       border-radius: 14px;
       box-shadow: 0 3px 18px rgba(0,0,0,.08);
     }
-    h2 { margin: 0 0 8px; text-align: center; }
+
+    h2 {
+      margin: 0 0 8px;
+      text-align: center;
+    }
+
     .hint {
       color: #65736b;
       text-align: center;
       font-size: 14px;
       line-height: 1.5;
     }
+
     button {
       width: 100%;
       margin-top: 16px;
@@ -40,8 +50,16 @@
       font-weight: bold;
       cursor: pointer;
     }
-    button.recording { background: #d93025; }
-    button:disabled { background: #999; cursor: not-allowed; }
+
+    button.recording {
+      background: #d93025;
+    }
+
+    button:disabled {
+      background: #999;
+      cursor: not-allowed;
+    }
+
     #status {
       margin: 14px 0;
       min-height: 22px;
@@ -49,6 +67,7 @@
       font-weight: bold;
       color: #16834b;
     }
+
     #transcript {
       min-height: 220px;
       padding: 14px;
@@ -58,6 +77,7 @@
       white-space: pre-wrap;
       line-height: 1.6;
     }
+
     .small {
       margin-top: 12px;
       color: #78847d;
@@ -66,228 +86,575 @@
     }
   </style>
 </head>
-<body>
-  <main class="panel">
-    <h2>🎙️ THU ÂM CUỘC TRÒ CHUYỆN</h2>
-    <p class="hint">Nhấn SPACE hoặc nút bên dưới để bắt đầu / kết thúc nhận diện giọng nói.</p>
 
-    <button id="toggleBtn" type="button">🎙️ BẮT ĐẦU NGHE</button>
-    <div id="status">Đang chờ bạn bắt đầu.</div>
-    <div id="transcript">Văn bản nhận diện sẽ xuất hiện ở đây...</div>
+<body>
+
+  <main class="panel">
+
+    <h2>🎙️ THU ÂM CUỘC TRÒ CHUYỆN</h2>
+
+    <p class="hint">
+      Nhấn SPACE hoặc nút bên dưới để bắt đầu / kết thúc nhận diện giọng nói.
+    </p>
+
+    <button id="toggleBtn" type="button">
+      🎙️ BẮT ĐẦU NGHE
+    </button>
+
+    <div id="status">
+      Đang chờ bạn bắt đầu.
+    </div>
+
+    <div id="transcript">
+      Văn bản nhận diện sẽ xuất hiện ở đây...
+    </div>
 
     <p class="small">
-      Lưu ý: Chrome có thể gửi âm thanh đến dịch vụ nhận diện giọng nói của trình duyệt.
-      Cần có Internet và cần cấp quyền micro khi được hỏi.
+      Lưu ý: Chrome có thể gửi âm thanh đến dịch vụ nhận diện giọng nói
+      của trình duyệt. Cần có Internet và cần cấp quyền micro khi được hỏi.
     </p>
+
   </main>
 
   <script>
+    // =====================================
+    // 1. BIẾN TOÀN CỤC
+    // =====================================
+
     let recognition = null;
-    let isListening = false;
+
+    // Người dùng có muốn tiếp tục nghe không?
+    let shouldListen = false;
+
+    // Phiên nhận diện hiện tại
+    let sessionRunning = false;
+
+    // Đang trong quá trình gọi start()
+    let isStarting = false;
+
+    // Timer tự khởi động lại
+    let restartTimer = null;
+
+    // Nội dung nhận diện
     let finalTranscript = "";
     let interimTranscript = "";
-    let restarting = false;
+
+    // Tránh gửi thông báo trùng lặp
+    let lastStatus = "";
+    let lastTranscript = "";
 
     const statusEl = document.getElementById("status");
     const transcriptEl = document.getElementById("transcript");
     const toggleBtn = document.getElementById("toggleBtn");
 
+
+    // =====================================
+    // 2. KẾT NỐI VỚI GOOGLE SHEETS
+    // =====================================
+
     function sendToForm(type, payload) {
+
       if (!window.opener || window.opener.closed) {
-        statusEl.textContent = "Không tìm thấy cửa sổ Google Sheets. Hãy mở lại từ biểu mẫu.";
         return;
       }
 
-      // Gửi về cửa sổ đã mở trang này. Form.html sẽ kiểm tra event.origin.
       window.opener.postMessage(
-        Object.assign({ type: type }, payload || {}),
+        Object.assign(
+          { type: type },
+          payload || {}
+        ),
         "*"
       );
     }
 
+
+    // =====================================
+    // 3. CẬP NHẬT TRẠNG THÁI
+    // =====================================
+
     function setStatus(message) {
+
+      // Không cập nhật nếu nội dung không thay đổi
+      if (lastStatus === message) {
+        return;
+      }
+
+      lastStatus = message;
+
       statusEl.textContent = message;
-      sendToForm("VOICE_STATUS", { message: message });
+
+      sendToForm("VOICE_STATUS", {
+        message: message
+      });
     }
+
+
+    // =====================================
+    // 4. CẬP NHẬT VĂN BẢN
+    // =====================================
 
     function publishTranscript() {
-      const text = (finalTranscript + interimTranscript).trim();
-      transcriptEl.textContent = text || "Đang chờ giọng nói...";
-      sendToForm("VOICE_TRANSCRIPT", { transcript: text });
+
+      const text = (
+        finalTranscript + interimTranscript
+      ).trim();
+
+      transcriptEl.textContent =
+        text || "Đang chờ giọng nói...";
+
+      // Không gửi lại nội dung giống lần trước
+      if (text === lastTranscript) {
+        return;
+      }
+
+      lastTranscript = text;
+
+      sendToForm("VOICE_TRANSCRIPT", {
+        transcript: text
+      });
     }
 
+
+    // =====================================
+    // 5. KIỂM TRA TRÌNH DUYỆT
+    // =====================================
+
     const SpeechRecognition =
-      window.SpeechRecognition || window.webkitSpeechRecognition;
+      window.SpeechRecognition ||
+      window.webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
+
       toggleBtn.disabled = true;
-      setStatus("Trình duyệt này không hỗ trợ Speech Recognition. Hãy dùng Google Chrome.");
+
+      setStatus(
+        "Trình duyệt không hỗ trợ nhận diện giọng nói. Hãy dùng Chrome."
+      );
+
       sendToForm("VOICE_ERROR", {
         message: "Trình duyệt không hỗ trợ Speech Recognition."
       });
+
     } else {
+
       recognition = new SpeechRecognition();
+
       recognition.lang = "vi-VN";
       recognition.continuous = true;
       recognition.interimResults = true;
       recognition.maxAlternatives = 1;
 
+
+      // =====================================
+      // 6. KHI BẮT ĐẦU NHẬN DIỆN
+      // =====================================
+
       recognition.onstart = function() {
-        isListening = true;
-        restarting = false;
-        toggleBtn.textContent = "⏹️ KẾT THÚC TRÒ CHUYỆN";
-        toggleBtn.classList.add("recording");
-        setStatus("🔴 Đang nghe... Nhấn SPACE để kết thúc.");
+
+        sessionRunning = true;
+        isStarting = false;
+
+        updateButton();
+
+        setStatus(
+          "🔴 Đang nghe... Nhấn SPACE để kết thúc."
+        );
       };
 
+
+      // =====================================
+      // 7. KHI NHẬN DIỆN ĐƯỢC GIỌNG NÓI
+      // =====================================
+
       recognition.onresult = function(event) {
+
         interimTranscript = "";
 
-        for (let i = event.resultIndex; i < event.results.length; i++) {
+        for (
+          let i = event.resultIndex;
+          i < event.results.length;
+          i++
+        ) {
+
           const result = event.results[i];
+
           const text = result[0].transcript;
 
           if (result.isFinal) {
+
             finalTranscript += text.trim() + " ";
+
           } else {
+
             interimTranscript += text;
+
           }
         }
 
         publishTranscript();
       };
 
+
+      // =====================================
+      // 8. XỬ LÝ LỖI
+      // =====================================
+
       recognition.onerror = function(event) {
-        console.error("Speech recognition error:", event.error);
+
+        console.error(
+          "Speech recognition error:",
+          event.error
+        );
+
+        // Người dùng chủ động dừng thì bỏ qua lỗi aborted
+        if (
+          event.error === "aborted" &&
+          !shouldListen
+        ) {
+          return;
+        }
+
+        // Không báo lỗi khi Chrome tự kết thúc do không có tiếng nói
+        if (
+          event.error === "no-speech" ||
+          event.error === "aborted"
+        ) {
+          return;
+        }
 
         const messages = {
-          "not-allowed": "Chrome chưa được cấp quyền micro hoặc quyền bị từ chối.",
-          "service-not-allowed": "Dịch vụ nhận diện giọng nói bị trình duyệt hoặc chính sách chặn.",
-          "no-speech": "Không phát hiện giọng nói. Hãy thử nói gần micro hơn.",
-          "audio-capture": "Không tìm thấy micro hoặc micro đang gặp sự cố.",
-          "network": "Lỗi mạng khi kết nối dịch vụ nhận diện giọng nói.",
-          "aborted": "Nhận diện đã bị hủy."
+
+          "not-allowed":
+            "Chrome chưa được cấp quyền micro.",
+
+          "service-not-allowed":
+            "Dịch vụ nhận diện giọng nói bị trình duyệt chặn.",
+
+          "audio-capture":
+            "Không tìm thấy micro hoặc micro đang gặp sự cố.",
+
+          "network":
+            "Lỗi mạng khi kết nối dịch vụ nhận diện giọng nói."
+
         };
 
-        const message = messages[event.error] || ("Mã lỗi: " + event.error);
-        setStatus("Lỗi: " + message);
-        sendToForm("VOICE_ERROR", { message: message });
+        const message =
+          messages[event.error] ||
+          ("Mã lỗi: " + event.error);
 
-        if (event.error === "not-allowed" ||
-            event.error === "service-not-allowed" ||
-            event.error === "audio-capture") {
-          isListening = false;
+        // Các lỗi nghiêm trọng thì dừng hẳn
+        if (
+          event.error === "not-allowed" ||
+          event.error === "service-not-allowed" ||
+          event.error === "audio-capture"
+        ) {
+
+          shouldListen = false;
+
+          clearTimeout(restartTimer);
+          restartTimer = null;
+
+          setStatus("Lỗi: " + message);
+
+          sendToForm("VOICE_ERROR", {
+            message: message
+          });
+
           updateButton();
+
+        } else {
+
+          // Lỗi mạng: giữ trạng thái chờ và thử lại sau onend
+          setStatus("⚠️ " + message);
+
+          sendToForm("VOICE_ERROR", {
+            message: message
+          });
         }
       };
 
+
+      // =====================================
+      // 9. KHI MỘT PHIÊN NHẬN DIỆN KẾT THÚC
+      // =====================================
+
       recognition.onend = function() {
-        if (isListening) {
-          // Một số phiên bản Chrome tự kết thúc một phiên nhận diện.
-          // Thử khởi động lại nếu người dùng vẫn đang ở trạng thái nghe.
-          if (restarting) return;
-          restarting = true;
 
-          window.setTimeout(function() {
-            if (!isListening) {
-              restarting = false;
-              return;
-            }
+        sessionRunning = false;
+        isStarting = false;
 
-            try {
-              recognition.start();
-            } catch (error) {
-              restarting = false;
-              isListening = false;
-              updateButton();
-              setStatus("Không thể tiếp tục nhận diện. Hãy nhấn bắt đầu lại.");
-            }
-          }, 300);
+        // Nếu người dùng đã nhấn dừng
+        // thì tuyệt đối không khởi động lại
+        if (!shouldListen) {
+
+          clearTimeout(restartTimer);
+          restartTimer = null;
+
+          updateButton();
+          publishTranscript();
+
+          setStatus(
+            "Đã kết thúc cuộc trò chuyện."
+          );
 
           return;
         }
 
-        updateButton();
-        publishTranscript();
-        setStatus("Đã kết thúc cuộc trò chuyện.");
+        // Chỉ tạo một timer khởi động lại
+        if (restartTimer !== null) {
+          return;
+        }
+
+        // Chrome tự kết thúc phiên:
+        // chờ một chút rồi tiếp tục nhận diện
+        restartTimer = setTimeout(function() {
+
+          restartTimer = null;
+
+          if (!shouldListen) {
+            return;
+          }
+
+          startRecognitionSession();
+
+        }, 700);
+
       };
+
     }
 
+
+    // =====================================
+    // 10. CẬP NHẬT NÚT
+    // =====================================
+
     function updateButton() {
-      toggleBtn.textContent = isListening
+
+      toggleBtn.textContent = shouldListen
         ? "⏹️ KẾT THÚC TRÒ CHUYỆN"
         : "🎙️ BẮT ĐẦU NGHE";
 
-      toggleBtn.classList.toggle("recording", isListening);
+      toggleBtn.classList.toggle(
+        "recording",
+        shouldListen
+      );
     }
 
+
+    // =====================================
+    // 11. BẮT ĐẦU MỘT PHIÊN NHẬN DIỆN
+    // =====================================
+
+    function startRecognitionSession() {
+
+      if (!recognition) return;
+
+      if (!shouldListen) return;
+
+      if (sessionRunning || isStarting) return;
+
+      isStarting = true;
+
+      try {
+
+        recognition.start();
+
+      } catch (error) {
+
+        isStarting = false;
+
+        console.error("Start error:", error);
+
+        // Nếu Chrome chưa sẵn sàng, thử lại một lần sau
+        if (shouldListen) {
+
+          restartTimer = setTimeout(function() {
+
+            restartTimer = null;
+
+            startRecognitionSession();
+
+          }, 1000);
+
+        }
+      }
+    }
+
+
+    // =====================================
+    // 12. BẮT ĐẦU NGHE
+    // =====================================
+
     function startListening() {
-      if (!recognition || isListening) return;
+
+      if (!recognition || shouldListen) return;
+
+      clearTimeout(restartTimer);
+      restartTimer = null;
+
+      shouldListen = true;
 
       finalTranscript = "";
       interimTranscript = "";
+
+      lastTranscript = "";
+
+      transcriptEl.textContent =
+        "Đang chờ giọng nói...";
+
       publishTranscript();
 
-      try {
-        isListening = true;
-        recognition.start();
-      } catch (error) {
-        isListening = false;
-        updateButton();
-        setStatus("Không thể bắt đầu micro: " + error.message);
-      }
+      updateButton();
+
+      setStatus("Đang khởi động micro...");
+
+      startRecognitionSession();
     }
+
+
+    // =====================================
+    // 13. KẾT THÚC NGHE
+    // =====================================
 
     function stopListening() {
-      if (!recognition || !isListening) return;
 
-      isListening = false;
-      restarting = false;
-      setStatus("Đang kết thúc...");
-      try {
-        recognition.stop();
-      } catch (error) {
-        updateButton();
-        setStatus("Đã dừng nhận diện.");
+      if (!recognition || !shouldListen) return;
+
+      // Đánh dấu dừng trước khi gọi recognition.stop()
+      // để onend không tự khởi động lại
+      shouldListen = false;
+
+      clearTimeout(restartTimer);
+      restartTimer = null;
+
+      updateButton();
+
+      setStatus("Đang kết thúc cuộc trò chuyện...");
+
+      if (sessionRunning) {
+
+        try {
+
+          recognition.stop();
+
+        } catch (error) {
+
+          console.error(error);
+
+          sessionRunning = false;
+
+          updateButton();
+
+          publishTranscript();
+
+          setStatus("Đã kết thúc cuộc trò chuyện.");
+        }
+
+      } else {
+
+        // Trường hợp đang chờ khởi động lại
+        isStarting = false;
+
+        publishTranscript();
+
+        setStatus("Đã kết thúc cuộc trò chuyện.");
       }
     }
+
+
+    // =====================================
+    // 14. BẬT / TẮT NHẬN DIỆN
+    // =====================================
 
     function toggleListening() {
-      if (isListening) {
+
+      if (shouldListen) {
+
         stopListening();
+
       } else {
+
         startListening();
+
       }
     }
 
-    toggleBtn.addEventListener("click", toggleListening);
+
+    // =====================================
+    // 15. SỰ KIỆN NÚT BẤM
+    // =====================================
+
+    toggleBtn.addEventListener(
+      "click",
+      toggleListening
+    );
+
+
+    // =====================================
+    // 16. PHÍM SPACE
+    // =====================================
 
     document.addEventListener("keydown", function(event) {
+
       if (event.code !== "Space") return;
+
       if (event.repeat) return;
 
       const target = event.target;
+
       if (
         target.tagName === "INPUT" ||
         target.tagName === "TEXTAREA" ||
         target.isContentEditable
-      ) return;
+      ) {
+        return;
+      }
 
       event.preventDefault();
+
       toggleListening();
+
     });
+
+
+    // =====================================
+    // 17. KHI MỞ TRANG
+    // =====================================
 
     window.addEventListener("load", function() {
-      setStatus("Đã kết nối. Nhấn SPACE hoặc nút để bắt đầu nghe.");
-      sendToForm("VOICE_TRANSCRIPT", { transcript: "" });
+
+      setStatus(
+        "Đã kết nối. Nhấn SPACE hoặc nút để bắt đầu nghe."
+      );
+
+      sendToForm("VOICE_TRANSCRIPT", {
+        transcript: ""
+      });
+
     });
 
+
+    // =====================================
+    // 18. KHI ĐÓNG CỬA SỔ
+    // =====================================
+
     window.addEventListener("beforeunload", function() {
-      if (recognition && isListening) {
-        isListening = false;
-        try { recognition.stop(); } catch (error) {}
+
+      shouldListen = false;
+
+      clearTimeout(restartTimer);
+
+      if (recognition && sessionRunning) {
+
+        try {
+          recognition.stop();
+        } catch (error) {}
+
       }
+
     });
+
   </script>
+
 </body>
 </html>
