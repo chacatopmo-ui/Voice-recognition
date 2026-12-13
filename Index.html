@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Thu âm cuộc trò chuyện</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 22px;
+      font-family: Arial, sans-serif;
+      color: #263238;
+      background: #f5f8f6;
+    }
+    .panel {
+      max-width: 650px;
+      margin: 0 auto;
+      padding: 22px;
+      background: #fff;
+      border-radius: 14px;
+      box-shadow: 0 3px 18px rgba(0,0,0,.08);
+    }
+    h2 { margin: 0 0 8px; text-align: center; }
+    .hint {
+      color: #65736b;
+      text-align: center;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    button {
+      width: 100%;
+      margin-top: 16px;
+      padding: 14px;
+      border: 0;
+      border-radius: 8px;
+      color: white;
+      background: #16834b;
+      font-size: 16px;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    button.recording { background: #d93025; }
+    button:disabled { background: #999; cursor: not-allowed; }
+    #status {
+      margin: 14px 0;
+      min-height: 22px;
+      text-align: center;
+      font-weight: bold;
+      color: #16834b;
+    }
+    #transcript {
+      min-height: 220px;
+      padding: 14px;
+      border: 1px solid #d6ded9;
+      border-radius: 8px;
+      background: #fff;
+      white-space: pre-wrap;
+      line-height: 1.6;
+    }
+    .small {
+      margin-top: 12px;
+      color: #78847d;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <main class="panel">
+    <h2>🎙️ THU ÂM CUỘC TRÒ CHUYỆN</h2>
+    <p class="hint">Nhấn SPACE hoặc nút bên dưới để bắt đầu / kết thúc nhận diện giọng nói.</p>
+
+    <button id="toggleBtn" type="button">🎙️ BẮT ĐẦU NGHE</button>
+    <div id="status">Đang chờ bạn bắt đầu.</div>
+    <div id="transcript">Văn bản nhận diện sẽ xuất hiện ở đây...</div>
+
+    <p class="small">
+      Lưu ý: Chrome có thể gửi âm thanh đến dịch vụ nhận diện giọng nói của trình duyệt.
+      Cần có Internet và cần cấp quyền micro khi được hỏi.
+    </p>
+  </main>
+
+  <script>
+    let recognition = null;
+    let isListening = false;
+    let finalTranscript = "";
+    let interimTranscript = "";
+    let restarting = false;
+
+    const statusEl = document.getElementById("status");
+    const transcriptEl = document.getElementById("transcript");
+    const toggleBtn = document.getElementById("toggleBtn");
+
+    function sendToForm(type, payload) {
+      if (!window.opener || window.opener.closed) {
+        statusEl.textContent = "Không tìm thấy cửa sổ Google Sheets. Hãy mở lại từ biểu mẫu.";
+        return;
+      }
+
+      // Gửi về cửa sổ đã mở trang này. Form.html sẽ kiểm tra event.origin.
+      window.opener.postMessage(
+        Object.assign({ type: type }, payload || {}),
+        "*"
+      );
+    }
+
+    function setStatus(message) {
+      statusEl.textContent = message;
+      sendToForm("VOICE_STATUS", { message: message });
+    }
+
+    function publishTranscript() {
+      const text = (finalTranscript + interimTranscript).trim();
+      transcriptEl.textContent = text || "Đang chờ giọng nói...";
+      sendToForm("VOICE_TRANSCRIPT", { transcript: text });
+    }
+
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      toggleBtn.disabled = true;
+      setStatus("Trình duyệt này không hỗ trợ Speech Recognition. Hãy dùng Google Chrome.");
+      sendToForm("VOICE_ERROR", {
+        message: "Trình duyệt không hỗ trợ Speech Recognition."
+      });
+    } else {
+      recognition = new SpeechRecognition();
+      recognition.lang = "vi-VN";
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+
+      recognition.onstart = function() {
+        isListening = true;
+        restarting = false;
+        toggleBtn.textContent = "⏹️ KẾT THÚC TRÒ CHUYỆN";
+        toggleBtn.classList.add("recording");
+        setStatus("🔴 Đang nghe... Nhấn SPACE để kết thúc.");
+      };
+
+      recognition.onresult = function(event) {
+        interimTranscript = "";
+
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const result = event.results[i];
+          const text = result[0].transcript;
+
+          if (result.isFinal) {
+            finalTranscript += text.trim() + " ";
+          } else {
+            interimTranscript += text;
+          }
+        }
+
+        publishTranscript();
+      };
+
+      recognition.onerror = function(event) {
+        console.error("Speech recognition error:", event.error);
+
+        const messages = {
+          "not-allowed": "Chrome chưa được cấp quyền micro hoặc quyền bị từ chối.",
+          "service-not-allowed": "Dịch vụ nhận diện giọng nói bị trình duyệt hoặc chính sách chặn.",
+          "no-speech": "Không phát hiện giọng nói. Hãy thử nói gần micro hơn.",
+          "audio-capture": "Không tìm thấy micro hoặc micro đang gặp sự cố.",
+          "network": "Lỗi mạng khi kết nối dịch vụ nhận diện giọng nói.",
+          "aborted": "Nhận diện đã bị hủy."
+        };
+
+        const message = messages[event.error] || ("Mã lỗi: " + event.error);
+        setStatus("Lỗi: " + message);
+        sendToForm("VOICE_ERROR", { message: message });
+
+        if (event.error === "not-allowed" ||
+            event.error === "service-not-allowed" ||
+            event.error === "audio-capture") {
+          isListening = false;
+          updateButton();
+        }
+      };
+
+      recognition.onend = function() {
+        if (isListening) {
+          // Một số phiên bản Chrome tự kết thúc một phiên nhận diện.
+          // Thử khởi động lại nếu người dùng vẫn đang ở trạng thái nghe.
+          if (restarting) return;
+          restarting = true;
+
+          window.setTimeout(function() {
+            if (!isListening) {
+              restarting = false;
+              return;
+            }
+
+            try {
+              recognition.start();
+            } catch (error) {
+              restarting = false;
+              isListening = false;
+              updateButton();
+              setStatus("Không thể tiếp tục nhận diện. Hãy nhấn bắt đầu lại.");
+            }
+          }, 300);
+
+          return;
+        }
+
+        updateButton();
+        publishTranscript();
+        setStatus("Đã kết thúc cuộc trò chuyện.");
+      };
+    }
+
+    function updateButton() {
+      toggleBtn.textContent = isListening
+        ? "⏹️ KẾT THÚC TRÒ CHUYỆN"
+        : "🎙️ BẮT ĐẦU NGHE";
+
+      toggleBtn.classList.toggle("recording", isListening);
+    }
+
+    function startListening() {
+      if (!recognition || isListening) return;
+
+      finalTranscript = "";
+      interimTranscript = "";
+      publishTranscript();
+
+      try {
+        isListening = true;
+        recognition.start();
+      } catch (error) {
+        isListening = false;
+        updateButton();
+        setStatus("Không thể bắt đầu micro: " + error.message);
+      }
+    }
+
+    function stopListening() {
+      if (!recognition || !isListening) return;
+
+      isListening = false;
+      restarting = false;
+      setStatus("Đang kết thúc...");
+      try {
+        recognition.stop();
+      } catch (error) {
+        updateButton();
+        setStatus("Đã dừng nhận diện.");
+      }
+    }
+
+    function toggleListening() {
+      if (isListening) {
+        stopListening();
+      } else {
+        startListening();
+      }
+    }
+
+    toggleBtn.addEventListener("click", toggleListening);
+
+    document.addEventListener("keydown", function(event) {
+      if (event.code !== "Space") return;
+      if (event.repeat) return;
+
+      const target = event.target;
+      if (
+        target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.isContentEditable
+      ) return;
+
+      event.preventDefault();
+      toggleListening();
+    });
+
+    window.addEventListener("load", function() {
+      setStatus("Đã kết nối. Nhấn SPACE hoặc nút để bắt đầu nghe.");
+      sendToForm("VOICE_TRANSCRIPT", { transcript: "" });
+    });
+
+    window.addEventListener("beforeunload", function() {
+      if (recognition && isListening) {
+        isListening = false;
+        try { recognition.stop(); } catch (error) {}
+      }
+    });
+  </script>
+</body>
+</html>
